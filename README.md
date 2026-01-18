@@ -31,6 +31,40 @@
 
 **Solace Agent Mesh** is a framework that supports building AI applications where multiple specialized AI agents work together to solve complex problems. It uses the event messaging of [Solace Platform](https://solace.com) for true scalability and reliability.
 
+---
+
+## Proof of Concept: Conversational Surveys for Guided Insights
+
+This repository includes a proof of concept that replaces static surveys with an event-driven, multi-agent conversation. Instead of forcing users through rigid forms, the system guides the user with adaptive follow-up questions, extracts insights in real time, and delivers structured data to downstream systems.
+
+**Why this matters**
+- Static surveys are brittle, low-response, and miss context.
+- Conversational flows improve completion, clarify ambiguity, and surface richer insights.
+- Event-driven agents let each step scale independently while staying reliable.
+
+**What we built with Solace**
+- **Solace Event Mesh** for reliable, asynchronous, multi-agent communication
+- **Solace AI Connector (SAC)** for model and tool integration
+- **Agent2Agent (A2A) Protocol** for agent discovery and delegation
+- **Web UI Gateway** for a friendly chat interface
+
+**Intended audience**
+This POC is tailored for the Solace team to demonstrate how Solace components enable a real-world business problem to be solved end-to-end with an event-driven agent mesh.
+
+**How it works (high level)**
+1. A user starts a conversation in the Web UI instead of filling a static survey.
+2. The Orchestrator agent detects the goal and routes questions to specialized agents.
+3. Each agent asks adaptive follow-ups and extracts structured signals from answers.
+4. Insights are emitted as events and aggregated into a clean dataset.
+5. The final summary and structured data are delivered to downstream systems.
+
+**Demo script (5-7 minutes)**
+1. Open the Web UI and say: "I want feedback on our onboarding experience."
+2. Let the system ask follow-up questions about context, pain points, and outcomes.
+3. Ask: "Summarize the insights and show the structured fields you captured."
+4. Highlight the event-driven flow and point to Solace components used.
+5. Close with how this replaces static surveys with guided, data-rich conversations.
+
 With Solace Agent Mesh (SAM), you can create teams of AI agents, each having distinct skills and access to specific tools. For example, you could have a Database Agent that can make SQL queries to fetch data or a MultiModal Agent that can help create images, audio files and reports.
 
 The framework handles the communication between agents automatically, so you can focus on building great AI experiences.
