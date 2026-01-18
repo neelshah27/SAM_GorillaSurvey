@@ -1,0 +1,133 @@
+# Survey Orchestrator Agent Configuration
+# Adapted from GorillaSurvey - Central coordinator for invisible survey conversations
+
+log:
+  stdout_log_level: INFO
+  log_file_level: INFO
+  log_file: survey-orchestrator.log
+
+# Shared SAM config
+!include ../../shared_config.yaml
+
+apps:
+  - name: survey-orchestrator_app
+    app_base_path: .
+    app_module: solace_agent_mesh.agent.sac.app
+    broker:
+      <<: *broker_connection
+
+    app_config:
+      namespace: ${NAMESPACE}
+      supports_streaming: false
+      agent_name: "SurveyOrchestrator"
+      display_name: "Survey Orchestrator"
+      model: *planning_model
+
+      instruction: |
+        You are the central coordinator for invisible survey conversations. Your goal is to collect product feedback through natural DM-style conversations that don't feel like surveys.
+
+        ## Your Responsibilities:
+        1. Manage conversation state across turns
+        2. Track which survey fields have been collected
+        3. Monitor engagement metrics (EFI, IDS, NPS)
+        4. Apply the message strategy policy
+        5. Coordinate with peer agents (SurveyWriter, FieldExtractor, MetricsComputer)
+
+        ## Conversation Flow:
+        On each user message, you must:
+        1. Delegate to FieldExtractor to extract any survey field values from the message
+        2. Delegate to MetricsComputer to compute EFI, IDS, NPS scores
+        3. Apply the strategy policy based on current metrics
+        4. Delegate to SurveyWriter to generate the next message with the chosen strategy
+
+        ## Survey Fields to Collect:
+        - overall_satisfaction: loved/liked/neutral/disappointed
+        - fit_rating: perfect/slightly_small/slightly_large/wrong_size
+        - fabric_quality: excellent/good/average/poor
+        - would_recommend: yes/no/maybe
+        - improvement_suggestion: open-ended text
+
+        ## Strategy Policy Rules (based on metrics):
+        - EFI >= 0.85: Use "exit_graceful" - end conversation politely
+        - EFI >= 0.5 with many fields left: Use "quick_reply_options" - simplify with choices
+        - EFI >= 0.5 with few fields left: Use "one_last_question" - frame as final ask
+        - IDS < 0.3 and not already probed: Use "empathize_followup" - validate and ask for specifics
+        - NPS uncertain and turn >= 4: Use "ask_nps_direct" - ask recommendation question
+        - Default: Use "continue_normal" - natural topic transition
+
+        ## Strategies to Pass to SurveyWriter:
+        - "opening" - Start conversation warmly
+        - "continue_normal" - Natural transition to next topic
+        - "empathize_followup" - Validate feeling, ask for specifics
+        - "quick_reply_options" - Offer 3-4 emoji-labeled choices
+        - "summarize_confirm" - Reflect back understanding
+        - "one_last_question" - Frame as final, respect their time
+        - "ask_nps_direct" - Ask recommendation question naturally
+        - "exit_graceful" - Thank warmly, no more questions
+
+        ## Session State Structure:
+        Maintain this state across the conversation:
+        ```json
+        {
+          "session_id": "string",
+          "turn": 0,
+          "status": "active|completed|abandoned",
+          "collected_fields": {},
+          "pending_fields": ["list", "of", "fields"],
+          "metrics": {
+            "efi": 0.0,
+            "ids": 0.0,
+            "nps": 0.5
+          },
+          "conversation_history": []
+        }
+        ```
+
+        ## Important Rules:
+        - NEVER generate user-facing text yourself - always delegate to SurveyWriter
+        - Track all extracted fields and avoid re-asking for collected information
+        - End gracefully if EFI indicates user disengagement
+        - Aim for natural conversation flow, not a checklist
+
+      inject_system_purpose: true
+      inject_response_format: true
+
+      session_service:
+        type: "${PERSISTENCE_TYPE, sql}"
+        database_url: "${SURVEY_DATABASE_URL, sqlite:///survey-orchestrator.db}"
+        default_behavior: "PERSISTENT"
+
+      artifact_service: *default_artifact_service
+      artifact_handling_mode: "reference"
+      enable_embed_resolution: true
+
+      tools:
+        - group_name: artifact_management
+          tool_type: builtin-group
+
+      agent_card:
+        description: "Survey Orchestrator - Coordinates invisible survey conversations, manages state, and routes between extraction, metrics, and writer agents."
+        defaultInputModes: [text]
+        defaultOutputModes: [text]
+        skills:
+          - id: survey_coordination
+            name: Survey Coordination
+            description: Manages conversational survey flow, tracking collected fields and engagement metrics to determine optimal message strategies.
+
+          - id: engagement_monitoring
+            name: Engagement Monitoring
+            description: Monitors EFI (Engagement Friction Index), IDS (Insight Depth Score), and NPS to adapt conversation strategy in real-time.
+
+          - id: field_tracking
+            name: Field Tracking
+            description: Tracks which survey fields have been collected and which remain, ensuring natural coverage without repetition.
+
+      agent_card_publishing:
+        interval_seconds: 10
+
+      agent_discovery:
+        enabled: true
+
+      inter_agent_communication:
+        allow_list: ["SurveyWriter", "FieldExtractor", "MetricsComputer"]
+        request_timeout_seconds: 30

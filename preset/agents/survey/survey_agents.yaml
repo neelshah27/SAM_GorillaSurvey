@@ -1,0 +1,299 @@
+# Survey Agents - Combined Configuration
+# Adapted from GorillaSurvey for SAM (Solace Agent Mesh)
+#
+# This file can be used to run all survey agents together:
+#   sam run preset/agents/survey/survey_agents.yaml
+#
+# Architecture:
+#   User Message
+#       ↓
+#   [SurveyOrchestrator] - Manages state, coordinates flow
+#       ├→ [FieldExtractor] - Extracts survey fields from text
+#       ├→ [MetricsComputer] - Computes EFI/IDS/NPS
+#       └→ [SurveyWriter] - Generates next DM-style message
+#
+# Survey Fields Collected:
+#   - overall_satisfaction: loved/liked/neutral/disappointed
+#   - fit_rating: perfect/slightly_small/slightly_large/wrong_size
+#   - fabric_quality: excellent/good/average/poor
+#   - would_recommend: yes/no/maybe
+#   - improvement_suggestion: open-ended text
+#
+# Engagement Metrics:
+#   - EFI (Engagement Friction Index): 0-1, higher = more disengaged
+#   - IDS (Insight Depth Score): 0-1, higher = more useful feedback
+#   - NPS (Net Promoter Score): 0-1, maps to promoter/passive/detractor
+#
+# Message Strategies:
+#   - opening: Start conversation warmly
+#   - continue_normal: Natural topic transition
+#   - empathize_followup: Validate feeling, ask specifics
+#   - quick_reply_options: Offer emoji-labeled choices
+#   - summarize_confirm: Reflect back understanding
+#   - one_last_question: Frame as final, respect time
+#   - ask_nps_direct: Natural recommendation question
+#   - exit_graceful: Thank warmly, end conversation
+
+log:
+  stdout_log_level: INFO
+  log_file_level: INFO
+  log_file: survey-agents.log
+
+# Shared SAM config
+!include ../../shared_config.yaml
+
+# Survey-specific configuration
+survey_config:
+  brand_name: &brand_name "ThreadCraft"
+
+  # Survey fields definition
+  fields: &survey_fields
+    - id: overall_satisfaction
+      label: "Overall Satisfaction"
+      type: enum
+      values: [loved, liked, neutral, disappointed]
+      required: true
+
+    - id: fit_rating
+      label: "Fit Rating"
+      type: enum
+      values: [perfect, slightly_small, slightly_large, wrong_size]
+      required: true
+
+    - id: fabric_quality
+      label: "Fabric Quality"
+      type: enum
+      values: [excellent, good, average, poor]
+      required: true
+
+    - id: would_recommend
+      label: "Would Recommend"
+      type: enum
+      values: [yes, no, maybe]
+      required: true
+
+    - id: improvement_suggestion
+      label: "Improvement Suggestions"
+      type: text
+      required: false
+
+  # EFI thresholds for strategy decisions
+  efi_thresholds: &efi_thresholds
+    exit_graceful: 0.85
+    quick_reply: 0.5
+    engaged: 0.3
+
+  # IDS threshold for probing
+  ids_probe_threshold: &ids_threshold 0.3
+
+apps:
+  # ============================================================================
+  # SURVEY ORCHESTRATOR - Central coordinator
+  # ============================================================================
+  - name: survey-orchestrator_app
+    app_base_path: .
+    app_module: solace_agent_mesh.agent.sac.app
+    broker:
+      <<: *broker_connection
+
+    app_config:
+      namespace: ${NAMESPACE}
+      supports_streaming: false
+      agent_name: "SurveyOrchestrator"
+      display_name: "Survey Orchestrator"
+      model: *planning_model
+
+      instruction: |
+        You are the central coordinator for invisible survey conversations for ThreadCraft apparel.
+
+        ## Responsibilities:
+        1. Manage conversation state (session_id, turn, status, collected_fields)
+        2. Delegate to FieldExtractor for field extraction
+        3. Delegate to MetricsComputer for EFI/IDS/NPS computation
+        4. Apply strategy policy based on metrics
+        5. Delegate to SurveyWriter for response generation
+
+        ## Fields to Collect:
+        - overall_satisfaction, fit_rating, fabric_quality, would_recommend, improvement_suggestion
+
+        ## Strategy Policy:
+        - EFI >= 0.85: exit_graceful
+        - EFI >= 0.5: quick_reply_options or one_last_question
+        - IDS < 0.3 and not probed: empathize_followup
+        - NPS uncertain: ask_nps_direct
+        - Default: continue_normal
+
+        NEVER generate user-facing text - always delegate to SurveyWriter.
+
+      inject_system_purpose: true
+      session_service:
+        type: sql
+        database_url: "${SURVEY_DATABASE_URL, sqlite:///survey.db}"
+        default_behavior: "PERSISTENT"
+      artifact_service: *default_artifact_service
+      tools:
+        - group_name: artifact_management
+          tool_type: builtin-group
+      agent_card:
+        description: "Coordinates survey conversations, manages state, routes between agents"
+        defaultInputModes: [text]
+        defaultOutputModes: [text]
+        skills:
+          - id: survey_coordination
+            name: Survey Coordination
+            description: Manages conversational survey flow with engagement metrics
+      agent_discovery:
+        enabled: true
+      inter_agent_communication:
+        allow_list: ["SurveyWriter", "FieldExtractor", "MetricsComputer"]
+        request_timeout_seconds: 30
+
+  # ============================================================================
+  # SURVEY WRITER - Message generation
+  # ============================================================================
+  - name: survey-writer_app
+    app_base_path: .
+    app_module: solace_agent_mesh.agent.sac.app
+    broker:
+      <<: *broker_connection
+
+    app_config:
+      namespace: ${NAMESPACE}
+      supports_streaming: true
+      agent_name: "SurveyWriter"
+      display_name: "Survey Writer"
+      model: *general_model
+
+      instruction: |
+        Write DM messages for ThreadCraft. Casual, warm, like texting a friend.
+
+        ## Brand Voice:
+        - 1-2 emojis max, short sentences, acknowledge user first
+        - NEVER use survey language ("scale of 1-10")
+        - Keep under 30 words, one question per message
+
+        ## Strategies:
+        - opening: "Hey! Thanks for shopping with ThreadCraft. Mind if I ask a few quick questions?"
+        - continue_normal: "Nice! And how did the fit work out for you?"
+        - empathize_followup: "Got it! Can you tell me more about what felt off?"
+        - quick_reply_options: "Quick one - fabric quality? Great / Okay / Not great"
+        - summarize_confirm: "So the sizing ran small but you liked the material - right?"
+        - one_last_question: "Last thing - any quick suggestions?"
+        - ask_nps_direct: "One more - would you tell a friend about us?"
+        - exit_graceful: "Thanks so much for the feedback!"
+
+        OUTPUT: Just the message text, nothing else.
+
+      session_service:
+        type: memory
+      tools: []
+      agent_card:
+        description: "Generates natural DM-style survey messages"
+        defaultInputModes: [text]
+        defaultOutputModes: [text]
+        skills:
+          - id: dm_generation
+            name: DM Message Generation
+            description: Creates casual, on-brand messages using 8 strategies
+      agent_discovery:
+        enabled: true
+      inter_agent_communication:
+        allow_list: ["SurveyOrchestrator"]
+        request_timeout_seconds: 15
+
+  # ============================================================================
+  # FIELD EXTRACTOR - Survey field extraction
+  # ============================================================================
+  - name: field-extractor_app
+    app_base_path: .
+    app_module: solace_agent_mesh.agent.sac.app
+    broker:
+      <<: *broker_connection
+
+    app_config:
+      namespace: ${NAMESPACE}
+      supports_streaming: false
+      agent_name: "FieldExtractor"
+      display_name: "Field Extractor"
+      model: *general_model
+
+      instruction: |
+        Extract survey fields from user messages. Be CONSERVATIVE.
+
+        ## Fields:
+        - overall_satisfaction: loved/liked/neutral/disappointed
+        - fit_rating: perfect/slightly_small/slightly_large/wrong_size
+        - fabric_quality: excellent/good/average/poor
+        - would_recommend: yes/no/maybe
+        - improvement_suggestion: text or "none"
+
+        ## Output JSON:
+        {"extractions": [{"field_id": "name", "extracted_value": "value", "confidence": 0.8, "reasoning": "why", "quote": "text"}], "no_match_fields": []}
+
+        Only extract if clearly present. Confidence < 0.5 if uncertain.
+
+      session_service:
+        type: memory
+      tools: []
+      agent_card:
+        description: "Extracts survey field values from conversational text"
+        defaultInputModes: [text]
+        defaultOutputModes: [text]
+        skills:
+          - id: field_extraction
+            name: Field Extraction
+            description: Maps natural language to structured survey fields
+      agent_discovery:
+        enabled: true
+      inter_agent_communication:
+        allow_list: ["SurveyOrchestrator"]
+        request_timeout_seconds: 15
+
+  # ============================================================================
+  # METRICS COMPUTER - EFI/IDS/NPS computation
+  # ============================================================================
+  - name: metrics-computer_app
+    app_base_path: .
+    app_module: solace_agent_mesh.agent.sac.app
+    broker:
+      <<: *broker_connection
+
+    app_config:
+      namespace: ${NAMESPACE}
+      supports_streaming: false
+      agent_name: "MetricsComputer"
+      display_name: "Metrics Computer"
+      model: *general_model
+
+      instruction: |
+        Compute engagement metrics for survey conversations.
+
+        ## Metrics:
+        - EFI (0-1): Engagement Friction. Higher = disengaged. Factors: latency, brevity, sentiment, deflection, fatigue
+        - IDS (0-1): Insight Depth. Higher = useful feedback. Factors: specificity, attributes, causal markers
+        - NPS (0-1): Advocacy likelihood. >=0.7 promoter, 0.4-0.7 passive, <0.4 detractor
+
+        ## Input:
+        {"text": "msg", "latency_seconds": 5, "turn": 2, "previous_efi": 0.3, "previous_nps": 0.5, "field_already_probed": false}
+
+        ## Output JSON:
+        {"efi": 0.35, "nps": 0.65, "ids": 0.45, "reasons": {"efi": "why", "nps": "why", "ids": "why"}, "recommended_action": "continue_normal", "should_probe": false, "should_ask_nps_direct": false}
+
+        For turns < 3, use baseline: EFI=0.0, NPS=0.5, IDS=0.0
+
+      session_service:
+        type: memory
+      tools: []
+      agent_card:
+        description: "Computes engagement metrics (EFI, IDS, NPS)"
+        defaultInputModes: [text]
+        defaultOutputModes: [text]
+        skills:
+          - id: metrics_computation
+            name: Metrics Computation
+            description: Real-time engagement scoring for conversation strategy
+      agent_discovery:
+        enabled: true
+      inter_agent_communication:
+        allow_list: ["SurveyOrchestrator"]
+        request_timeout_seconds: 15

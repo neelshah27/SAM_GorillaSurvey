@@ -13,7 +13,7 @@ from fastapi import Request as FastAPIRequest
 from fastapi import status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.staticfiles import StaticFiles
 from typing import TYPE_CHECKING
@@ -230,25 +230,54 @@ def _setup_routers() -> None:
 def _setup_static_files() -> None:
     current_dir = os.path.dirname(os.path.abspath(__file__))
     root_dir = Path(os.path.normpath(os.path.join(current_dir, "..", "..")))
-    static_files_dir = Path.joinpath(root_dir, "client", "webui", "frontend", "static")
+    repo_root = Path(current_dir).resolve().parents[3]
+    static_candidates = [
+        Path.joinpath(root_dir, "client", "webui", "frontend", "static"),
+        Path.joinpath(repo_root, "client", "webui", "frontend", "static"),
+    ]
 
-    if not os.path.isdir(static_files_dir):
-        log.warning(
-            "Static files directory '%s' not found. Frontend may not be served.",
-            static_files_dir,
-        )
-    # try to mount static files directory anyways, might work for enterprise
-    try:
-        app.mount(
-            "/", StaticFiles(directory=static_files_dir, html=True), name="static"
-        )
-        log.info("Mounted static files directory '%s' at '/'", static_files_dir)
-    except Exception as static_mount_err:
-        log.error(
-            "Failed to mount static files directory '%s': %s",
-            static_files_dir,
-            static_mount_err,
-        )
+    for static_files_dir in static_candidates:
+        if not os.path.isdir(static_files_dir):
+            continue
+        try:
+            app.mount(
+                "/ui",
+                StaticFiles(directory=static_files_dir, html=True),
+                name="static",
+            )
+            assets_dir = Path(static_files_dir) / "assets"
+            if os.path.isdir(assets_dir):
+                app.mount(
+                    "/assets",
+                    StaticFiles(directory=assets_dir, html=False),
+                    name="assets",
+                )
+                log.info(
+                    "Mounted assets directory '%s' at '/assets'",
+                    assets_dir,
+                )
+            log.info(
+                "Mounted static files directory '%s' at '/ui'",
+                static_files_dir,
+            )
+            app.add_api_route(
+                "/",
+                lambda: RedirectResponse(url="/ui/"),
+                include_in_schema=False,
+            )
+            return
+        except Exception as static_mount_err:
+            log.error(
+                "Failed to mount static files directory '%s': %s",
+                static_files_dir,
+                static_mount_err,
+            )
+            return
+
+    log.warning(
+        "Static files directory not found in any expected location: %s",
+        ", ".join(str(path) for path in static_candidates),
+    )
 
 
 @app.exception_handler(HTTPException)

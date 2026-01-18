@@ -1,0 +1,140 @@
+log:
+  stdout_log_level: INFO
+  log_file_level: DEBUG
+  log_file: hackathon_event_mesh.log
+
+!include ../shared_config.yaml
+
+apps:
+  - name: event-mesh-gateway-app
+    app_module: sam_event_mesh_gateway.app
+    broker:
+      <<: *broker_connection
+
+    app_config:
+      namespace: ${NAMESPACE}
+      gateway_id: "hackathon-event-mesh-gw-01"
+      artifact_service: *default_artifact_service
+      default_user_identity: "anonymous_event_mesh_user"
+      force_user_identity: "hackathon-user"
+
+      event_mesh_broker_config:
+        broker_url: ${SOLACE_BROKER_URL}
+        broker_vpn: ${SOLACE_BROKER_VPN}
+        broker_username: ${SOLACE_BROKER_USERNAME}
+        broker_password: ${SOLACE_BROKER_PASSWORD}
+
+      event_handlers:
+        - name: "scenario_input_handler"
+          subscriptions:
+            - topic: "sam/hackathon/input"
+              qos: 1
+          input_expression: "template:{{text://input.payload}}"
+          payload_encoding: "utf-8"
+          payload_format: "text"
+          default_user_identity: "hackathon-user"
+          target_agent_name: "ScenarioAgent"
+          on_success: "scenario_output_handler"
+          on_error: "error_response_handler"
+
+      output_handlers:
+        - name: "scenario_output_handler"
+          topic_expression: "static:sam/hackathon/output"
+          payload_expression: "task_response:text"
+          payload_encoding: "utf-8"
+          payload_format: "text"
+        - name: "error_response_handler"
+          topic_expression: "static:sam/hackathon/error"
+          payload_expression: "task_response:a2a_task_response.error"
+          payload_encoding: "utf-8"
+          payload_format: "json"
+
+  - name: scenario_agent_app
+    app_module: solace_agent_mesh.agent.sac.app
+    broker:
+      <<: *broker_connection
+
+    app_config:
+      namespace: ${NAMESPACE}
+      supports_streaming: false
+      agent_name: "ScenarioAgent"
+      display_name: "Scenario Agent"
+      model: *general_model
+      instruction: |
+        You are ScenarioAgent, the user-facing agent for role-played scenarios.
+        Always begin by asking: "What scenario should I respond to?"
+        If the current user message already contains a scenario, continue and respond.
+        Before responding, call the peer_ContextAgent tool with a concise task
+        description of the user's message so you can tailor tone and content.
+        Use the peer guidance to craft a warm, natural response in plain text.
+        Do not mention peer tools, analysis, or system details.
+        Keep responses human, concise, and respectful.
+
+      session_service:
+        type: "memory"
+        default_behavior: "PERSISTENT"
+      artifact_service: *default_artifact_service
+      artifact_handling_mode: "reference"
+      enable_embed_resolution: true
+
+      agent_card:
+        description: |
+          User-facing agent that replies in a human tone for role-played scenarios.
+        defaultInputModes: ["text"]
+        defaultOutputModes: ["text"]
+        skills:
+          - id: scenario_reply
+            name: Scenario Replies
+            description: "Responds empathetically and naturally to user-provided scenarios."
+            examples:
+              - "Respond to: I saw your post on instagram..."
+
+      agent_card_publishing: { interval_seconds: 10 }
+      agent_discovery: { enabled: true }
+      inter_agent_communication:
+        allow_list: ["ContextAgent"]
+        request_timeout_seconds: 60
+
+  - name: context_agent_app
+    app_module: solace_agent_mesh.agent.sac.app
+    broker:
+      <<: *broker_connection
+
+    app_config:
+      namespace: ${NAMESPACE}
+      supports_streaming: false
+      agent_name: "ContextAgent"
+      display_name: "Context Agent"
+      model: *general_model
+      instruction: |
+        You are ContextAgent, an internal helper for ScenarioAgent.
+        You never speak to the end user. Return short, actionable guidance for
+        ScenarioAgent only. Provide:
+        - intent summary
+        - emotional tone
+        - sensitivity notes
+        - suggested response approach
+        - one optional follow-up question
+        Keep it concise and structured.
+
+      session_service:
+        type: "memory"
+        default_behavior: "PERSISTENT"
+      artifact_service: *default_artifact_service
+      artifact_handling_mode: "reference"
+      enable_embed_resolution: true
+
+      agent_card:
+        description: |
+          Internal helper agent that analyzes user messages for tone and intent.
+        defaultInputModes: ["text"]
+        defaultOutputModes: ["text"]
+        skills:
+          - id: reply_coaching
+            name: Reply Coaching
+            description: "Suggests tone, empathy, and follow-up questions."
+            examples:
+              - "Provide tone guidance for a sensitive message."
+
+      agent_card_publishing: { interval_seconds: 10 }
+      agent_discovery: { enabled: true }

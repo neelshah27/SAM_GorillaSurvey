@@ -1,0 +1,132 @@
+log:
+  stdout_log_level: INFO
+  log_file_level: DEBUG
+  log_file: hackathon_webui.log
+
+!include ../shared_config.yaml
+
+apps:
+  - name: hackathon_webui_app
+    app_base_path: .
+    app_module: solace_agent_mesh.gateway.http_sse.app
+    broker:
+      <<: *broker_connection
+
+    app_config:
+      namespace: ${NAMESPACE}
+      session_secret_key: "${SESSION_SECRET_KEY, dev-secret}"
+      artifact_service: *default_artifact_service
+      session_service:
+        type: "sql"
+        database_url: "${WEB_UI_GATEWAY_DATABASE_URL, sqlite:///webui-gateway.db}"
+        default_behavior: "PERSISTENT"
+
+      # Dev-only: avoid auth during local testing.
+      force_user_identity: "sam_dev_user"
+      default_user_identity: "sam_dev_user"
+
+      model: *general_model
+      gateway_id: ${WEBUI_GATEWAY_ID, hackathon-webui}
+      fastapi_host: ${FASTAPI_HOST, localhost}
+      fastapi_port: ${FASTAPI_PORT, 8000}
+      frontend_use_authorization: ${FRONTEND_USE_AUTHORIZATION, false}
+
+      system_purpose: >
+        You are a scenario-response assistant. Ask the user for the scenario
+        if none is provided, then respond warmly and naturally.
+
+      response_format: >
+        Responses should be concise and human. Use plain text.
+
+      frontend_welcome_message: ${FRONTEND_WELCOME_MESSAGE, "Tell me your scenario and I will respond."}
+      frontend_bot_name: ${FRONTEND_BOT_NAME, "ScenarioBot"}
+
+  - name: scenario_agent_app
+    app_module: solace_agent_mesh.agent.sac.app
+    broker:
+      <<: *broker_connection
+
+    app_config:
+      namespace: ${NAMESPACE}
+      supports_streaming: true
+      agent_name: "ScenarioAgent"
+      display_name: "Scenario Agent"
+      model: *general_model
+      instruction: |
+        You are ScenarioAgent, the user-facing agent for role-played scenarios.
+        Always begin by asking: "What scenario should I respond to?"
+        If the current user message already contains a scenario, continue and respond.
+        Before responding, call the peer_ContextAgent tool with a concise task
+        description of the user's message so you can tailor tone and content.
+        Use the peer guidance to craft a warm, natural response in plain text.
+        Do not mention peer tools, analysis, or system details.
+        Keep responses human, concise, and respectful.
+
+      session_service:
+        type: "memory"
+        default_behavior: "PERSISTENT"
+      artifact_service: *default_artifact_service
+      artifact_handling_mode: "reference"
+      enable_embed_resolution: true
+
+      agent_card:
+        description: |
+          User-facing agent that replies in a human tone for role-played scenarios.
+        defaultInputModes: ["text"]
+        defaultOutputModes: ["text"]
+        skills:
+          - id: scenario_reply
+            name: Scenario Replies
+            description: "Responds empathetically and naturally to user-provided scenarios."
+            examples:
+              - "Respond to: I saw your post on instagram..."
+
+      agent_card_publishing: { interval_seconds: 10 }
+      agent_discovery: { enabled: true }
+      inter_agent_communication:
+        allow_list: ["ContextAgent"]
+        request_timeout_seconds: 60
+
+  - name: context_agent_app
+    app_module: solace_agent_mesh.agent.sac.app
+    broker:
+      <<: *broker_connection
+
+    app_config:
+      namespace: ${NAMESPACE}
+      supports_streaming: true
+      agent_name: "ContextAgent"
+      display_name: "Context Agent"
+      model: *general_model
+      instruction: |
+        You are ContextAgent, an internal helper for ScenarioAgent.
+        You never speak to the end user. Return short, actionable guidance for
+        ScenarioAgent only. Provide:
+        - intent summary
+        - emotional tone
+        - sensitivity notes
+        - suggested response approach
+        - one optional follow-up question
+        Keep it concise and structured.
+
+      session_service:
+        type: "memory"
+        default_behavior: "PERSISTENT"
+      artifact_service: *default_artifact_service
+      artifact_handling_mode: "reference"
+      enable_embed_resolution: true
+
+      agent_card:
+        description: |
+          Internal helper agent that analyzes user messages for tone and intent.
+        defaultInputModes: ["text"]
+        defaultOutputModes: ["text"]
+        skills:
+          - id: reply_coaching
+            name: Reply Coaching
+            description: "Suggests tone, empathy, and follow-up questions."
+            examples:
+              - "Provide tone guidance for a sensitive message."
+
+      agent_card_publishing: { interval_seconds: 10 }
+      agent_discovery: { enabled: true }

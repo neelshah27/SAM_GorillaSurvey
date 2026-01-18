@@ -1,0 +1,231 @@
+log:
+  stdout_log_level: INFO
+  log_file_level: DEBUG
+  log_file: hackathon_orchestrated_webui.log
+
+!include ../shared_config.yaml
+
+apps:
+  - name: hackathon_webui_app
+    app_base_path: .
+    app_module: solace_agent_mesh.gateway.http_sse.app
+    broker:
+      <<: *broker_connection
+
+    app_config:
+      namespace: ${NAMESPACE}
+      session_secret_key: "${SESSION_SECRET_KEY, dev-secret}"
+      artifact_service: *default_artifact_service
+      session_service:
+        type: "sql"
+        database_url: "${WEB_UI_GATEWAY_DATABASE_URL, sqlite:///webui-gateway.db}"
+        default_behavior: "PERSISTENT"
+
+      # Dev-only: avoid auth during local testing.
+      force_user_identity: "sam_dev_user"
+      default_user_identity: "sam_dev_user"
+
+      model: *general_model
+      gateway_id: ${WEBUI_GATEWAY_ID, hackathon-webui-orchestrated}
+      fastapi_host: ${FASTAPI_HOST, localhost}
+      fastapi_port: ${FASTAPI_PORT, 8000}
+      frontend_use_authorization: ${FRONTEND_USE_AUTHORIZATION, false}
+
+      system_purpose: >
+        You are running a multi-agent survey concierge. The UI should route
+        user messages to OrchestratorAgent.
+
+      response_format: >
+        Responses should be concise and human. Use plain text.
+
+      frontend_welcome_message: ${FRONTEND_WELCOME_MESSAGE, "Tell me your scenario and I will respond."}
+      frontend_bot_name: ${FRONTEND_BOT_NAME, "Survey Concierge"}
+
+  - name: orchestrator_agent_app
+    app_module: solace_agent_mesh.agent.sac.app
+    broker:
+      <<: *broker_connection
+
+    app_config:
+      namespace: ${NAMESPACE}
+      supports_streaming: true
+      agent_name: "OrchestratorAgent"
+      display_name: "Orchestrator"
+      model: *general_model
+      instruction: |
+        You are the Orchestrator. You manage a 4-agent flow for a survey outreach.
+        Flow (always follow):
+        1) Call Agent1 to build goal_map JSON from the survey below.
+        2) Call Agent2 to build personal_context JSON from profile input below.
+        3) Call Agent3 to draft the user-facing message using goal_map + personal_context.
+        4) After each user reply, call Agent4 to score and extract survey data, then
+           call Agent3 again to decide next question until goals are covered.
+
+        Survey (5 questions, 1-5 scale):
+        - overall satisfaction
+        - fit rating
+        - fabric quality
+        - would recommend
+        - improvement suggestion
+
+        Default profile input (use if none provided):
+        {
+          "image_id": "img_39281",
+          "handle": "@sam_style",
+          "post_text": "Love this tee. The fit is clean and the fabric is soft. Wearing it again this week."
+        }
+
+        Always return the final user-facing message from Agent3 as your response.
+        Never expose internal JSON unless asked.
+
+      session_service:
+        type: "memory"
+        default_behavior: "PERSISTENT"
+      artifact_service: *default_artifact_service
+      artifact_handling_mode: "reference"
+      enable_embed_resolution: true
+
+      agent_card:
+        description: "Orchestrates the survey outreach flow across helper agents."
+        defaultInputModes: ["text"]
+        defaultOutputModes: ["text"]
+
+      agent_card_publishing: { interval_seconds: 10 }
+      agent_discovery: { enabled: true }
+      inter_agent_communication:
+        allow_list: ["*"]
+        request_timeout_seconds: 120
+
+  - name: agent1_goals_app
+    app_module: solace_agent_mesh.agent.sac.app
+    broker:
+      <<: *broker_connection
+
+    app_config:
+      namespace: ${NAMESPACE}
+      supports_streaming: true
+      agent_name: "Agent1"
+      display_name: "Goal Builder"
+      model: *general_model
+      instruction: |
+        You receive a short survey description. Return goal_map JSON only.
+        Example format:
+        {
+          "overall_satisfaction": "their overall vibe/quality feel",
+          "fit_rating": "fit ONCE only (size/feel) then move on",
+          "fabric_quality": "fabric feel/comfort/quality",
+          "would_recommend": "whether they'd tell friends about it",
+          "improvement_suggestion": "what they'd change / wishlist"
+        }
+
+      session_service:
+        type: "memory"
+        default_behavior: "PERSISTENT"
+      artifact_service: *default_artifact_service
+
+      agent_card:
+        description: "Builds a goal_map JSON from the survey." 
+        defaultInputModes: ["text"]
+        defaultOutputModes: ["text"]
+
+      agent_card_publishing: { interval_seconds: 10 }
+      agent_discovery: { enabled: true }
+
+  - name: agent2_context_app
+    app_module: solace_agent_mesh.agent.sac.app
+    broker:
+      <<: *broker_connection
+
+    app_config:
+      namespace: ${NAMESPACE}
+      supports_streaming: true
+      agent_name: "Agent2"
+      display_name: "Context Builder"
+      model: *general_model
+      instruction: |
+        You receive social post metadata (image_id, handle, post_text).
+        Return personal_context JSON with:
+        - inferred_style
+        - sentiment
+        - likely_use_case
+        - fit_expectations
+        - soft_opening_compliment
+        Keep it grounded in the input text.
+
+      session_service:
+        type: "memory"
+        default_behavior: "PERSISTENT"
+      artifact_service: *default_artifact_service
+
+      agent_card:
+        description: "Builds personal_context JSON from social post metadata."
+        defaultInputModes: ["text"]
+        defaultOutputModes: ["text"]
+
+      agent_card_publishing: { interval_seconds: 10 }
+      agent_discovery: { enabled: true }
+
+  - name: agent3_conversation_app
+    app_module: solace_agent_mesh.agent.sac.app
+    broker:
+      <<: *broker_connection
+
+    app_config:
+      namespace: ${NAMESPACE}
+      supports_streaming: true
+      agent_name: "Agent3"
+      display_name: "Conversation Agent"
+      model: *general_model
+      instruction: |
+        You are the user-facing conversation agent.
+        Input will include goal_map, personal_context, and (if available) analytics.
+        Your job: respond warmly, keep it human, ask soft open-ended questions,
+        and cover as many goals as possible without sounding like a survey.
+        Return plain text only.
+
+      session_service:
+        type: "memory"
+        default_behavior: "PERSISTENT"
+      artifact_service: *default_artifact_service
+
+      agent_card:
+        description: "Generates user-facing messages using goals and personal context."
+        defaultInputModes: ["text"]
+        defaultOutputModes: ["text"]
+
+      agent_card_publishing: { interval_seconds: 10 }
+      agent_discovery: { enabled: true }
+
+  - name: agent4_analytics_app
+    app_module: solace_agent_mesh.agent.sac.app
+    broker:
+      <<: *broker_connection
+
+    app_config:
+      namespace: ${NAMESPACE}
+      supports_streaming: true
+      agent_name: "Agent4"
+      display_name: "Analytics Agent"
+      model: *general_model
+      instruction: |
+        You receive user response + goal_map + personal_context.
+        Return JSON with:
+        - friction_score (0-100)
+        - insight_score (0-100)
+        - nps_score (0-10)
+        - inferred_survey_fields (map goal -> value/notes)
+        - coverage_gaps (list of missing goals)
+        Use simple, explainable heuristics.
+
+      session_service:
+        type: "memory"
+        default_behavior: "PERSISTENT"
+      artifact_service: *default_artifact_service
+
+      agent_card:
+        description: "Scores responses and maps them to survey goals."
+        defaultInputModes: ["text"]
+        defaultOutputModes: ["text"]
+
+      agent_card_publishing: { interval_seconds: 10 }
+      agent_discovery: { enabled: true }
